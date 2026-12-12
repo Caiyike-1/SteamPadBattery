@@ -36,12 +36,16 @@ internal static class Hid
         public ushort VersionNumber;
     }
 
+    /// <summary>winnt.h 的 HIDP_CAPS：5 个长度字段 + 17 个保留 + 10 个计数，共 32 个 ushort。</summary>
     [StructLayout(LayoutKind.Sequential)]
     private struct HIDP_CAPS
     {
         public ushort Usage, UsagePage, InputReportByteLength, OutputReportByteLength,
-            FeatureReportByteLength, Reserved1, Reserved2, Reserved3, Reserved4,
-            Reserved5, Reserved6, Reserved7, Reserved8, Reserved9, Reserved10,
+            FeatureReportByteLength,
+            Reserved00, Reserved01, Reserved02, Reserved03, Reserved04,
+            Reserved05, Reserved06, Reserved07, Reserved08, Reserved09,
+            Reserved10, Reserved11, Reserved12, Reserved13, Reserved14,
+            Reserved15, Reserved16,
             NumberLinkCollectionNodes, NumberInputButtonCaps, NumberInputValueCaps,
             NumberInputDataIndices, NumberOutputButtonCaps, NumberOutputValueCaps,
             NumberOutputDataIndices, NumberFeatureButtonCaps, NumberFeatureValueCaps,
@@ -139,14 +143,9 @@ internal static class Hid
     {
         var result = new List<DeviceInfo>();
         HidD_GetHidGuid(out Guid guid);
-        Console.Error.WriteLine($"[diag] HID GUID = {guid}");
         IntPtr set = SetupDiGetClassDevs(ref guid, IntPtr.Zero, IntPtr.Zero,
             DIGCF_PRESENT | DIGCF_INTERFACEDEVICE);
-        if (set == new IntPtr(-1))
-        {
-            Console.Error.WriteLine($"[diag] SetupDiGetClassDevs 失败: {Marshal.GetLastWin32Error()}");
-            return result;
-        }
+        if (set == new IntPtr(-1)) return result;
         try
         {
             for (uint i = 0; ; i++)
@@ -156,11 +155,7 @@ internal static class Hid
                     cbSize = Marshal.SizeOf<SP_DEVICE_INTERFACE_DATA>()
                 };
                 if (!SetupDiEnumDeviceInterfaces(set, IntPtr.Zero, ref guid, i, ref ifd))
-                {
-                    if (i == 0)
-                        Console.Error.WriteLine($"[diag] SetupDiEnumDeviceInterfaces(0) 失败: {Marshal.GetLastWin32Error()}");
                     break;
-                }
 
                 // 第一次调用（空缓冲区）必然失败并返回所需大小，这是预期行为
                 if (!SetupDiGetDeviceInterfaceDetail(set, ref ifd, IntPtr.Zero, 0,
@@ -177,21 +172,22 @@ internal static class Hid
                     Marshal.WriteInt32(buffer, IntPtr.Size == 8 ? 8 : 6);
                     if (!SetupDiGetDeviceInterfaceDetail(set, ref ifd, buffer, required,
                             out _, IntPtr.Zero))
-                    {
-                        Console.Error.WriteLine($"[diag] #{i} 取详情失败: {Marshal.GetLastWin32Error()}");
                         continue;
-                    }
                     string path = Marshal.PtrToStringUni(buffer + 4)!;
-                    Console.Error.WriteLine($"[diag] #{i} path={path}");
 
+                    // 先只读打开；若被拒（错误 5），按 hidapi 惯例改用读写共享模式重试。
+                    // 读写共享打开不会独占设备，也不会影响 Steam 正常使用。
+                    const uint GENERIC_WRITE = 0x40000000;
                     IntPtr handle = CreateFileW(path, GENERIC_READ,
                         FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
                         IntPtr.Zero, OPEN_EXISTING, FILE_FLAG_OVERLAPPED, IntPtr.Zero);
-                    if (handle == new IntPtr(-1))
+                    if (handle == new IntPtr(-1) && Marshal.GetLastWin32Error() == 5)
                     {
-                        Console.Error.WriteLine($"[diag] #{i} CreateFile 失败: {Marshal.GetLastWin32Error()}");
-                        continue;
+                        handle = CreateFileW(path, GENERIC_READ | GENERIC_WRITE,
+                            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                            IntPtr.Zero, OPEN_EXISTING, FILE_FLAG_OVERLAPPED, IntPtr.Zero);
                     }
+                    if (handle == new IntPtr(-1)) continue;
 
                     var attrs = new HIDD_ATTRIBUTES { cbSize = Marshal.SizeOf<HIDD_ATTRIBUTES>() };
                     ushort usagePage = 0, usage = 0;
@@ -200,7 +196,10 @@ internal static class Hid
                     {
                         try
                         {
-                            if (HidP_GetCaps(ppd, out HIDP_CAPS caps) == HIDP_STATUS_SUCCESS)
+                            // 注意：HidP_GetCaps 在本机某些接口上返回异常值，
+                            // usagePage/usage 仅尽力获取，不作为读取判据。
+                            uint capsRet = HidP_GetCaps(ppd, out HIDP_CAPS caps);
+                            if (capsRet == HIDP_STATUS_SUCCESS)
                             {
                                 usagePage = caps.UsagePage;
                                 usage = caps.Usage;

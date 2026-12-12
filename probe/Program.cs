@@ -26,17 +26,19 @@ foreach (var d in valve)
 }
 Console.WriteLine();
 
-// 候选：Valve 的 0xFF00 集合（配对插槽 usage 0x0001）或直连手柄
-var candidates = valve.Where(d => d.IsValveVendorCollection).ToList();
+// HidP_GetCaps 在当前环境返回异常值，无法按 usagePage 过滤。
+// 改为：对每个能打开的 Valve 接口逐个试读，用报告 ID 本身识别电源报告。
+var candidates = valve.ToList();
 if (candidates.Count == 0)
 {
-    Console.WriteLine("未找到 VID 0x28DE / usagePage 0xFF00 的设备。接收器是否插好？");
+    Console.WriteLine("未找到任何 VID 0x28DE 的可打开接口。接收器是否插好？");
     foreach (var d in valve) d.Dispose();
     return 2;
 }
 
 const int timeoutMs = 300;
-const int totalWaitMs = 15000; // 0x43 约 3.5 秒一帧，留足余量
+const int perDeviceMs = 8000;   // 每个接口最多试读 8 秒
+const int totalWaitMs = 40000;  // 全部接口总时间上限
 var buffer = new byte[64];
 var started = Environment.TickCount;
 int framesSeen = 0;
@@ -45,8 +47,11 @@ bool disconnected = false;
 
 foreach (var dev in candidates)
 {
-    Console.WriteLine($"尝试设备 PID=0x{dev.Pid:X4} usage=0x{dev.Usage:X4} ...");
-    while (Environment.TickCount - started < totalWaitMs && !gotPower)
+    if (gotPower || disconnected || Environment.TickCount - started > totalWaitMs) break;
+    Console.WriteLine($"尝试设备 PID=0x{dev.Pid:X4} ...");
+    var reportIds = new SortedSet<byte>();
+    var deviceStart = Environment.TickCount;
+    while (Environment.TickCount - deviceStart < perDeviceMs && !gotPower)
     {
         bool? ok = Hid.TryRead(dev.Handle, buffer, timeoutMs);
         if (ok == false)
@@ -57,6 +62,7 @@ foreach (var dev in candidates)
         }
         if (ok != true) continue; // 超时，继续等
         byte reportId = buffer[0];
+        reportIds.Add(reportId);
         if (reportId == Hid.RptPower && buffer.Length >= Hid.RptPowerLen)
         {
             gotPower = true;
@@ -90,6 +96,8 @@ foreach (var dev in candidates)
             // 其他报告（如 0x42 高频状态流）直接跳过
         }
     }
+    Console.WriteLine($"  本接口 {reportIds.Count} 种报告 ID: " +
+        (reportIds.Count > 0 ? string.Join(", ", reportIds.Select(id => "0x" + id.ToString("X2"))) : "（无输入报告）"));
     if (gotPower || disconnected) break;
 }
 
@@ -100,6 +108,6 @@ if (gotPower)
     foreach (var d in devices) d.Dispose();
     return 0;
 }
-Console.WriteLine(disconnected ? "验证失败：设备在等待期间断开。" : "验证失败：15 秒内未收到 0x43 电源报告。");
+Console.WriteLine(disconnected ? "验证失败：设备在等待期间断开。" : "验证失败：所有可打开接口均未发出 0x43 电源报告。");
 foreach (var d in devices) d.Dispose();
 return 3;
