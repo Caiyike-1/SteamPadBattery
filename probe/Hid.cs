@@ -221,8 +221,12 @@ internal static class Hid
     /// 异步读取一个输入报告。
     /// true = 读到数据；false = 设备错误/断开；null = 超时。
     /// </summary>
-    public static bool? TryRead(IntPtr handle, byte[] buffer, int timeoutMs)
+    public static bool? TryRead(IntPtr handle, byte[] buffer, int timeoutMs) =>
+        TryRead(handle, buffer, timeoutMs, out _);
+
+    public static bool? TryRead(IntPtr handle, byte[] buffer, int timeoutMs, out uint received)
     {
+        received = 0;
         IntPtr eventHandle = CreateEventW(IntPtr.Zero, false, false, null);
         if (eventHandle == IntPtr.Zero) return null;
         try
@@ -246,6 +250,7 @@ internal static class Hid
                     }
                     if (!GetOverlappedResult(handle, ref o, out bytesRead, false)) return false;
                 }
+                received = bytesRead;
                 return bytesRead > 0;
             }
             finally { pin.Free(); }

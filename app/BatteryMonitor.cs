@@ -33,6 +33,8 @@ public readonly record struct BatterySnapshot
     public bool HasPadData =>
         DonglePresent && (DateTime.UtcNow - LastFrameUtc).TotalSeconds < 10;
 
+    public int Generation { get; init; }
+
     public BatterySnapshot() { } // 结构体带初始化器需要显式无参构造函数
 }
 
@@ -50,56 +52,88 @@ public sealed class BatteryMonitor : IDisposable
     private readonly object _lock = new();
     private readonly ManualResetEventSlim _stopEvent = new(false);
     private readonly List<Hid.DeviceInfo> _devices = new();
-    private BatterySnapshot _snapshot;
+    private BatterySnapshot _snapshot = new();
     private Thread? _thread;
     private volatile bool _running;
+    private int _requestedGeneration;
 
     public BatterySnapshot Snapshot
     {
         get { lock (_lock) return _snapshot; }
     }
 
-    public void Start()
-    {
-        if (_running) return;
-        _running = true;
-        _thread = new Thread(Run) { IsBackground = true, Name = "BatteryMonitor" };
-        _thread.Start();
-    }
+    private bool _disposed;
+    private bool _runningWorker;
 
-    /// <summary>用户点"刷新"：关闭全部句柄并立即重新枚举。</summary>
-    public void Refresh()
+    public void Start()
     {
         lock (_lock)
         {
-            foreach (var d in _devices) d.Dispose();
-            _devices.Clear();
-            _snapshot = _snapshot with { DonglePresent = false };
+            ObjectDisposedException.ThrowIf(_disposed, this);
+            if (_running) return;
+            _runningWorker = true;
+            _running = true;
+            _thread = new Thread(Run) { IsBackground = true, Name = "BatteryMonitor" };
+            _thread.Start();
         }
-        Enumerate();
     }
+
+    /// <summary>
+    /// 用户点"刷新"：只置标志，由监控线程在循环内统一执行关闭与重新枚举。
+    /// 不能在调用线程直接操作 _devices/句柄，否则与轮询线程竞争导致崩溃。
+    /// </summary>
+    public int Refresh() => Interlocked.Increment(ref _requestedGeneration);
 
     public void Dispose()
     {
-        _running = false;
-        _stopEvent.Set();
-        _thread?.Join(TimeSpan.FromSeconds(5));
+        Thread? worker;
         lock (_lock)
         {
-            foreach (var d in _devices) d.Dispose();
-            _devices.Clear();
+            if (_disposed) return;
+            _disposed = true;
+            _running = false;
+            if (_runningWorker) _stopEvent.Set();
+            worker = _thread;
         }
-        _stopEvent.Dispose();
+        if (worker == null) _stopEvent.Dispose();
+        else if (!worker.Join(TimeSpan.FromSeconds(5)))
+            CrashLog.Write(new TimeoutException("监控线程仍在退出，资源由该线程释放。"));
     }
 
     private void Run()
+    {
+        try { Poll(); }
+        catch (Exception ex) { CrashLog.Write(ex); }
+        finally
+        {
+            foreach (var device in _devices) device.Dispose();
+            _devices.Clear();
+            lock (_lock)
+            {
+                _runningWorker = false;
+                _stopEvent.Dispose();
+            }
+        }
+    }
+
+    private void Poll()
     {
         Enumerate(); // 启动时立即枚举一次
         var buffer = new byte[64];
         while (_running)
         {
+            if (Volatile.Read(ref _requestedGeneration) != Snapshot.Generation) // 用户点"刷新"：由本线程统一关闭句柄并重新枚举
+            {
+                lock (_lock)
+                {
+                    foreach (var d in _devices) d.Dispose();
+                    _devices.Clear();
+                }
+                Enumerate();
+            }
+
             List<Hid.DeviceInfo> devices;
-            lock (_lock) devices = _devices;
+            lock (_lock) devices = new List<Hid.DeviceInfo>(_devices); // 取副本，避免与枚举/刷新竞争
 
             if (devices.Count == 0)
             {
@@ -118,7 +152,7 @@ public sealed class BatteryMonitor : IDisposable
             foreach (var dev in devices)
             {
                 if (!_running) break;
-                bool? ok = Hid.TryRead(dev.Handle, buffer, ReadTimeoutMs);
+                bool? ok = Hid.TryRead(dev.Handle, buffer, ReadTimeoutMs, out var received);
                 if (ok == false) // 设备错误/断开
                 {
                     anyDead = true;
@@ -126,7 +160,7 @@ public sealed class BatteryMonitor : IDisposable
                 }
                 if (ok != true) continue; // 超时，轮到下一个接口
 
-                if (buffer[0] == Hid.RptPower && buffer.Length >= Hid.RptPowerLen)
+                if (buffer[0] == Hid.RptPower && received >= Hid.RptPowerLen)
                     Parse(buffer);
                 else
                     Thread.Sleep(FloodThrottleMs); // 0x42 等高频报告：限流，保持低 CPU
@@ -145,15 +179,11 @@ public sealed class BatteryMonitor : IDisposable
             }
         }
 
-        lock (_lock)
-        {
-            foreach (var d in _devices) d.Dispose();
-            _devices.Clear();
-        }
     }
 
     private void Enumerate()
     {
+        int generation = Volatile.Read(ref _requestedGeneration);
         var all = Hid.EnumerateDevices();
         var valve = new List<Hid.DeviceInfo>();
         foreach (var d in all)
@@ -165,15 +195,15 @@ public sealed class BatteryMonitor : IDisposable
         {
             _devices.Clear();
             _devices.AddRange(valve);
-            if (valve.Count > 0)
-                _snapshot = _snapshot with { DonglePresent = true };
+            _snapshot = new BatterySnapshot { DonglePresent = valve.Count > 0, Generation = generation };
         }
     }
 
     /// <summary>解析 0x43 电源报告（布局参考 fraustiz/steam-controller-battery 实机结论）。</summary>
     private void Parse(byte[] b)
     {
-        int percent = Math.Clamp((int)b[2], 0, 100);
+        if (b[2] > 100 || (b[1] == 0 && b[2] == 0 && b[3] == 0 && b[4] == 0)) return;
+        int percent = b[2];
         int cellMv = b[3] | (b[4] << 8);
         var charge = b[1] switch
         {
