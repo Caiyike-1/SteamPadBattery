@@ -59,3 +59,7 @@ Double-click `dist/SteamPadBattery.exe`. If the icon keeps showing `--`, turn on
 程序共享打开接收器的 Windows HID 接口，并持续读取配对插槽上报的 `0x43` 电源报告。协议布局参考 [fraustiz/steam-controller-battery](https://github.com/fraustiz/steam-controller-battery)。
 
 The app opens the receiver's Windows HID interfaces in shared mode and reads `0x43` power reports from the pairing slots. See the linked project for protocol details.
+
+## 许可证 · License
+
+本项目采用 [MIT 许可证](LICENSE)。 This project is licensed under the [MIT License](LICENSE).
