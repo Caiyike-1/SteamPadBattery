@@ -1,0 +1,17 @@
+# .NET build outputs and local IDE settings
+[Bb]in/
+[Oo]bj/
+.vs/
+*.user
+*.suo
+
+# Local environment files
+.env
+.env.*
+!.env.example
+
+.references/
+*.log
+*.pfx
+*.key
+*.userprefs
