@@ -125,7 +125,7 @@ internal static class Hid
     private const uint FILE_FLAG_OVERLAPPED = 0x40000000;
     private const uint WAIT_OBJECT_0 = 0;
     private const uint ERROR_IO_PENDING = 997;
-    private const uint HIDP_STATUS_SUCCESS = 0x0011000A;
+    private const uint HIDP_STATUS_SUCCESS = 0x00110000;
 
     public sealed record DeviceInfo(IntPtr Handle, string Path, ushort Vid, ushort Pid,
         ushort UsagePage, ushort Usage) : IDisposable
@@ -245,7 +245,7 @@ internal static class Hid
                     if (wait != WAIT_OBJECT_0)
                     {
                         CancelIoEx(handle, ref o);
-                        WaitForSingleObject(eventHandle, 1000);
+                        GetOverlappedResult(handle, ref o, out bytesRead, true);
                         return null; // 超时
                     }
                     if (!GetOverlappedResult(handle, ref o, out bytesRead, false)) return false;

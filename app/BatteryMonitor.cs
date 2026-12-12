@@ -118,67 +118,38 @@ public sealed class BatteryMonitor : IDisposable
 
     private void Poll()
     {
-        Enumerate(); // 启动时立即枚举一次
-        var buffer = new byte[64];
         while (_running)
         {
-            if (Volatile.Read(ref _requestedGeneration) != Snapshot.Generation) // 用户点"刷新"：由本线程统一关闭句柄并重新枚举
+            Enumerate();
+            int generation = Snapshot.Generation;
+            using var round = new CancellationTokenSource();
+            try
             {
-                lock (_lock)
+                Parallel.ForEach(_devices, dev =>
                 {
-                    foreach (var d in _devices) d.Dispose();
-                    _devices.Clear();
-                }
-                Enumerate();
+                    var buffer = new byte[64];
+                    while (_running && !round.IsCancellationRequested &&
+                           generation == Volatile.Read(ref _requestedGeneration))
+                    {
+                        bool? ok = Hid.TryRead(dev.Handle, buffer, ReadTimeoutMs, out var received);
+                        if (ok == false)
+                        {
+                            round.Cancel();
+                            break;
+                        }
+                        if (ok == true && received >= Hid.RptPowerLen && buffer[0] == Hid.RptPower)
+                            Parse(buffer);
+                    }
+                });
+                if (_devices.Count == 0) _stopEvent.Wait(NoDevicePollMs);
+                else if (round.IsCancellationRequested) _stopEvent.Wait(300);
             }
-
-            List<Hid.DeviceInfo> devices;
-            lock (_lock) devices = new List<Hid.DeviceInfo>(_devices); // 取副本，避免与枚举/刷新竞争
-
-            if (devices.Count == 0)
+            finally
             {
-                lock (_lock)
-                {
-                    if (_snapshot.DonglePresent)
-                        _snapshot = _snapshot with { DonglePresent = false };
-                }
-                _stopEvent.Wait(NoDevicePollMs); // 未插接收器，定时重试
-                if (!_running) break;
-                Enumerate();
-                continue;
-            }
-
-            bool anyDead = false;
-            foreach (var dev in devices)
-            {
-                if (!_running) break;
-                bool? ok = Hid.TryRead(dev.Handle, buffer, ReadTimeoutMs, out var received);
-                if (ok == false) // 设备错误/断开
-                {
-                    anyDead = true;
-                    break;
-                }
-                if (ok != true) continue; // 超时，轮到下一个接口
-
-                if (buffer[0] == Hid.RptPower && received >= Hid.RptPowerLen)
-                    Parse(buffer);
-                else
-                    Thread.Sleep(FloodThrottleMs); // 0x42 等高频报告：限流，保持低 CPU
-            }
-
-            if (anyDead)
-            {
-                // 拔出或接口失效：全部关闭后重新枚举（支持重连）
-                lock (_lock)
-                {
-                    foreach (var d in _devices) d.Dispose();
-                    _devices.Clear();
-                }
-                if (!_running) break;
-                Enumerate();
+                foreach (var device in _devices) device.Dispose();
+                _devices.Clear();
             }
         }
-
     }
 
     private void Enumerate()
@@ -188,7 +159,7 @@ public sealed class BatteryMonitor : IDisposable
         var valve = new List<Hid.DeviceInfo>();
         foreach (var d in all)
         {
-            if (d.Vid == Hid.ValveVid) valve.Add(d);
+            if (d.IsValveVendorCollection && d.Pid == Hid.DonglePid && d.Usage == Hid.UsageSlot) valve.Add(d);
             else d.Dispose(); // 非 Valve 设备立即释放句柄
         }
         lock (_lock)

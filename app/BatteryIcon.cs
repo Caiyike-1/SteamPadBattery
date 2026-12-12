@@ -5,7 +5,7 @@ using System.Drawing.Text;
 namespace SteamPadBattery.App;
 
 /// <summary>
-/// 动态托盘图标：电池轮廓 + 中央电量数字。
+/// 动态托盘图标：全幅电量数字。
 /// 颜色：正常白、充电/充满绿、&lt;20% 橙、&lt;10% 红、无数据灰。
 /// 返回的 HICON 由调用方持有，替换时用 <see cref="Native.DestroyIcon"/> 销毁旧的。
 /// </summary>
@@ -28,48 +28,17 @@ internal static class BatteryIcon
             g.TextRenderingHint = TextRenderingHint.AntiAliasGridFit;
             g.Clear(Color.Transparent);
 
-            // 电池主体（圆角矩形轮廓）
-            using (var path = RoundedRect(new RectangleF(2.5f, 9.5f, 23f, 13f), 3f))
-            using (var pen = new Pen(color, 2f))
-                g.DrawPath(pen, path);
-
-            // 正极凸点
-            using (var nub = new SolidBrush(color))
-                g.FillRectangle(nub, 26f, 13f, 4f, 6f);
-
-            // 电量填充条（半透明，垫在数字下面）
-            if (s.HasPadData && s.Percent >= 0)
-            {
-                float innerX = 5f, innerY = 12f, innerW = 18f, innerH = 8f;
-                float fillW = innerW * s.Percent / 100f;
-                if (fillW > 0.5f)
-                {
-                    using var fill = new SolidBrush(Color.FromArgb(90, color));
-                    g.FillRectangle(fill, innerX, innerY, fillW, innerH);
-                }
-            }
-
-            // 中央电量数字（自动缩小以放进电池内）
-            using var format = new StringFormat
-            {
-                Alignment = StringAlignment.Center,
-                LineAlignment = StringAlignment.Center,
-                FormatFlags = StringFormatFlags.NoWrap,
-            };
-            var bodyInner = new RectangleF(2.5f, 9.5f, 23f, 13f);
-            float fontSize = 8.5f;
-            Font font = new("Segoe UI", fontSize, FontStyle.Bold, GraphicsUnit.Point);
-            while (fontSize > 6f &&
-                   TextRenderer.MeasureText(text, font, Size.Empty,
-                       TextFormatFlags.NoPadding).Width > bodyInner.Width - 2f)
-            {
-                font.Dispose();
-                fontSize -= 0.5f;
-                font = new Font("Segoe UI", fontSize, FontStyle.Bold, GraphicsUnit.Point);
-            }
-            using (font)
-            using (var textBrush = new SolidBrush(color))
-                g.DrawString(text, font, textBrush, bodyInner, format);
+            // 托盘空间有限，数字优先使用整个图标范围。
+            using var glyphs = new GraphicsPath();
+            using var family = new FontFamily("Segoe UI");
+            glyphs.AddString(text, family, (int)FontStyle.Bold, 32, PointF.Empty, StringFormat.GenericTypographic);
+            var box = glyphs.GetBounds();
+            float scale = Math.Min(30f / box.Width, 24f / box.Height);
+            using var transform = new Matrix(scale, 0, 0, scale,
+                16 - (box.X + box.Width / 2) * scale, 16 - (box.Y + box.Height / 2) * scale);
+            glyphs.Transform(transform);
+            using var brush = new SolidBrush(color);
+            g.FillPath(brush, glyphs);
         }
 
         return bmp.GetHicon();
@@ -88,15 +57,4 @@ internal static class BatteryIcon
         return s.Charge is ChargeState.Charging or ChargeState.Full ? Charging : Normal;
     }
 
-    private static GraphicsPath RoundedRect(RectangleF r, float radius)
-    {
-        float d = radius * 2f;
-        var path = new GraphicsPath();
-        path.AddArc(r.X, r.Y, d, d, 180, 90);
-        path.AddArc(r.Right - d, r.Y, d, d, 270, 90);
-        path.AddArc(r.Right - d, r.Bottom - d, d, d, 0, 90);
-        path.AddArc(r.X, r.Bottom - d, d, d, 90, 90);
-        path.CloseFigure();
-        return path;
-    }
 }
