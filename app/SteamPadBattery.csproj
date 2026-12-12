@@ -1,0 +1,19 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net8.0-windows</TargetFramework>
+    <UseWindowsForms>true</UseWindowsForms>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <AssemblyName>SteamPadBattery</AssemblyName>
+    <RootNamespace>SteamPadBattery.App</RootNamespace>
+    <Version>0.2.0</Version>
+    <!-- 复用 probe 项目里已实机验证的 Win32 HID 封装，保持单一来源 -->
+  </PropertyGroup>
+
+  <ItemGroup>
+    <Compile Include="..\probe\Hid.cs" Link="Hid.cs" />
+  </ItemGroup>
+
+</Project>

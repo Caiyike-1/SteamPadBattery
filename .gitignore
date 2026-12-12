@@ -15,3 +15,6 @@
 *.pfx
 *.key
 *.userprefs
+
+# 编辑器临时文件
+*.tmpdir/

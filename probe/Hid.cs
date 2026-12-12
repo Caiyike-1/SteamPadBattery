@@ -1,6 +1,6 @@
 using System.Runtime.InteropServices;
 
-namespace SteamPadBattery.Probe;
+namespace SteamPadBattery;
 
 /// <summary>
 /// 最小 Win32 HID 封装：枚举设备、打开（共享读写，不独占）、读取输入报告。

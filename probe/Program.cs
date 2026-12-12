@@ -1,4 +1,4 @@
-using SteamPadBattery.Probe;
+using SteamPadBattery;
 
 // 最小验证程序：枚举 VID 0x28DE 的 HID 设备，从 usage 0x0001 的配对插槽
 // 接口读取 0x43 电源报告（约 3.5 秒一帧），打印真实电量。只读，不写入。
